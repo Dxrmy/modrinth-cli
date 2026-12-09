@@ -6,7 +6,7 @@ Highlights:
   - Search, discovery, tags, random picks, and dependency auto-resolution
   - Declarative modpack management (pack.toml + pack.lock)
   - Native .mrpack creation, unpacking, and importing
-  - Multi-source mod fetching (Modrinth, CurseForge, GitHub Releases, local)
+  - Multi-source mod fetching (Modrinth, GitHub Releases, local)
   - Parallel, resumable downloads with SHA512/SHA1 verification
   - In-place upgrades, installed-mod listing/removal, dependency trees
   - Authenticated write API: descriptions, projects, versions, gallery,
@@ -46,7 +46,6 @@ except Exception:  # pragma: no cover - older interpreters
 __version__ = "2.0.0"
 
 BASE_URL = os.environ.get("MODRINTH_API_BASE", "https://api.modrinth.com/v2")
-CF_API_BASE = os.environ.get("CURSEFORGE_API_BASE", "https://api.curseforge.com/v1")
 CONFIG_FILE = os.path.expanduser(os.environ.get("MODRINTH_CLI_CONFIG", "~/.modrinth-cli.json"))
 DEFAULT_CACHE_DIR = os.path.expanduser(
     os.path.join(os.environ.get("LOCALAPPDATA", "~/.cache"), "modrinth-cli", "cache")
@@ -1817,9 +1816,6 @@ def _manifest_fingerprint(data: Dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(relevant, sort_keys=True).encode()).hexdigest()
 
 
-CF_LOADER_IDS = {"forge": 1, "fabric": 4, "quilt": 5, "neoforge": 6}
-
-
 def resolve_github_release_asset(owner: str, repo: str, tag: str = "latest") -> Optional[Dict[str, Any]]:
     release = "latest" if tag in ("", "latest") else f"tags/{tag}"
     url = f"https://api.github.com/repos/{owner}/{repo}/releases/{release}"
@@ -1843,82 +1839,6 @@ def resolve_github_release_asset(owner: str, repo: str, tag: str = "latest") -> 
                 "version": data.get("tag_name", tag),
             }
     return None
-
-
-def cf_request(endpoint: str, params: Optional[Dict[str, Any]] = None) -> Any:
-    key = load_config().get("cf_api_key") or os.environ.get("CURSEFORGE_API_KEY")
-    if not key:
-        return None
-    url = endpoint if endpoint.startswith("http") else f"{CF_API_BASE}{endpoint}"
-    if params:
-        url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
-    headers = {"User-Agent": USER_AGENT, "x-api-key": key, "Accept": "application/json"}
-    try:
-        status, _, raw = _http(url, headers=headers)
-    except ConnectionError:
-        return None
-    if status != 200:
-        return None
-    return json.loads(raw.decode("utf-8"))
-
-
-def resolve_curseforge(identifier: str, game_version: Optional[str] = None,
-                       loader: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    if identifier.isdigit():
-        mod_id = int(identifier)
-        mod = None
-    else:
-        data = cf_request("/mods/search", {"gameId": 432, "slug": identifier,
-                                           "classId": 6, "pageSize": 5})
-        mods = (data or {}).get("data") or []
-        mod = mods[0] if mods else None
-        if not mod:
-            data = cf_request("/mods/search", {"gameId": 432, "searchFilter": identifier,
-                                               "classId": 6, "pageSize": 5})
-            mods = (data or {}).get("data") or []
-            mod = mods[0] if mods else None
-        if not mod:
-            return None
-        mod_id = mod["id"]
-
-    params: Dict[str, Any] = {"pageSize": 50}
-    if game_version:
-        params["gameVersion"] = game_version
-    if loader and loader in CF_LOADER_IDS:
-        params["modLoaderType"] = CF_LOADER_IDS[loader]
-    files_data = cf_request(f"/mods/{mod_id}/files", params) or {}
-    files = files_data.get("data") or []
-    if not files:
-        return None
-    chosen = files[0]
-    filename = chosen["fileName"]
-    url = chosen.get("downloadUrl")
-    if not url:
-        fid = int(chosen["id"])
-        url = f"https://edge.forgecdn.net/files/{fid // 1000}/{fid % 1000}/{urllib.parse.quote(filename)}"
-    sha1 = None
-    for digest in chosen.get("hashes", []):
-        if digest.get("algo") == 1:
-            sha1 = digest.get("value")
-    return {
-        "source": "curseforge",
-        "project_id": str(mod_id),
-        "slug": mod.get("slug") if mod else identifier,
-        "title": (mod or {}).get("name", identifier),
-        "version_id": str(chosen["id"]),
-        "version_number": chosen.get("displayName") or filename,
-        "filename": filename,
-        "url": url,
-        "file_size": chosen.get("fileLength", 0),
-        "hashes": {"sha1": sha1, "sha512": None},
-        "project_type": "mod",
-        "kind": "plugin" if loader in PLUGIN_LOADERS else "mod",
-        "loaders": [loader] if loader else [],
-        "game_versions": chosen.get("gameVersions", []),
-        "license": (mod or {}).get("license", {}),
-        "dependencies": [],
-        "spec": chosen.get("displayName"),
-    }
 
 
 class PackManager:
@@ -2032,10 +1952,6 @@ class PackManager:
             mods[repo] = tag
             sources[repo] = "github"
             print(f"Added GitHub mod '{repo}' @ {tag}.")
-        elif source == "curseforge":
-            mods[slug] = version or "latest"
-            sources[slug] = "curseforge"
-            print(f"Added CurseForge mod '{slug}'.")
         elif source == "local":
             path = self._local_path(slug, version or slug, "mod")
             key = slug
@@ -2197,12 +2113,6 @@ class PackManager:
             return self._resolve_modrinth(slug, spec, data, channel)
         if source == "github":
             return self._resolve_github(slug, spec)
-        if source == "curseforge":
-            entry = resolve_curseforge(slug, data.get("game_version"), data.get("loader"))
-            if entry:
-                entry["spec"] = spec
-                entry["path"] = f"{LOADER_DIRS.get(entry['kind'], 'mods')}/{entry['filename']}"
-            return entry
         if source == "local":
             path = self._local_path(slug, spec, "mod")
             filename = os.path.basename(path)
@@ -2657,7 +2567,7 @@ class PackManager:
 
         for slug, spec in data.get("mods", {}).items():
             source = data.get("sources", {}).get(slug, "modrinth")
-            if source not in ("modrinth", "curseforge", "github", "local"):
+            if source not in ("modrinth", "github", "local"):
                 add("error", "source", f"{slug}: unknown source '{source}'")
                 continue
             if source == "local":
@@ -3704,7 +3614,7 @@ Examples:
     p_pk_add = pack_sub.add_parser("add", help="Add a mod or local datapack")
     p_pk_add.add_argument("slug")
     p_pk_add.add_argument("-s", "--source", default="modrinth",
-                          choices=["modrinth", "curseforge", "github", "local"])
+                          choices=["modrinth", "github", "local"])
     p_pk_add.add_argument("-v", "--version", help="Pin a version/tag/path")
     p_pk_add.add_argument("--pin", action="store_true", help="Resolve and pin the current version")
     p_pk_add.add_argument("--channel", choices=["release", "beta", "alpha"])

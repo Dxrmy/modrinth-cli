@@ -60,8 +60,6 @@ Defaults can also come from the environment:
 | `MODRINTH_CLI_CONFIG` | Alternate config file path |
 | `MODRINTH_CLI_CACHE` | Alternate cache directory |
 | `MODRINTH_API_BASE` | Alternate Modrinth API base URL |
-| `CURSEFORGE_API_KEY` | CurseForge API key for `--source curseforge` |
-| `CURSEFORGE_API_BASE` | Alternate CurseForge API base URL |
 
 Global flags:
 
@@ -170,7 +168,6 @@ modrinth pack init "My Server" -v 1.20.1 -l paper --type pluginpack
 modrinth pack add sodium
 modrinth pack add iris --pin
 modrinth pack add owner/repo --source github --version v1.2.3
-modrinth pack add jei --source curseforge
 modrinth pack add localmod --source local --version ./jars/localmod.jar
 modrinth pack add tweaks --datapack --version ./zips/tweaks.zip
 

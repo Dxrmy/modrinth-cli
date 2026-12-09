@@ -395,24 +395,6 @@ def test_list_rows(tmp_path):
 # Multi-source resolution
 # ---------------------------------------------------------------------------
 
-def test_curseforge_resolution(tmp_path, monkeypatch):
-    def fake_cf(endpoint, params=None):
-        if endpoint == "/mods/search":
-            return {"data": [{"id": 7, "slug": "cfmod", "name": "CF Mod",
-                              "license": {"name": "MIT"}}]}
-        if endpoint == "/mods/7/files":
-            assert params["gameVersion"] == "1.20.1"
-            return {"data": [{"id": 12345, "fileName": "cf.jar",
-                              "displayName": "CF 1.0", "fileLength": 9,
-                              "downloadUrl": None, "gameVersions": ["1.20.1"],
-                              "hashes": [{"algo": 1, "value": "c" * 40}]}]}
-        return None
-
-    monkeypatch.setattr(modrinth, "cf_request", fake_cf)
-    entry = modrinth.resolve_curseforge("cfmod", "1.20.1", "paper")
-    assert entry["filename"] == "cf.jar"
-    assert entry["url"].startswith("https://edge.forgecdn.net/files/12/345/")
-    assert entry["kind"] == "plugin"
 
 
 def test_github_resolution(tmp_path, monkeypatch):
