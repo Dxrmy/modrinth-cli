@@ -1356,15 +1356,20 @@ def why_installed(directory: str, target: str) -> List[Dict[str, Any]]:
 
 
 def doctor(dest: Optional[str] = None) -> List[Dict[str, Any]]:
+    import contextlib
+    import io
+
     checks: List[Dict[str, Any]] = []
 
     def add(name: str, ok: bool, detail: str, level: str = "ok") -> None:
-        checks.append({"name": name, "ok": ok, "level": "ok" if ok else level, "detail": detail})
+        lvl = level if level != "ok" else ("ok" if ok else "error")
+        checks.append({"name": name, "ok": ok, "level": lvl, "detail": detail})
 
     add("python", sys.version_info >= (3, 9), sys.version.split()[0],
         "error" if sys.version_info < (3, 9) else "ok")
     add("stdlib_toml", tomllib is not None,
-        "tomllib available" if tomllib else "fallback parser in use", "warn")
+        "tomllib available" if tomllib else "fallback parser in use",
+        "ok" if tomllib else "warn")
 
     cfg = load_config()
     add("config", True, CONFIG_FILE)
@@ -1372,12 +1377,13 @@ def doctor(dest: Optional[str] = None) -> List[Dict[str, Any]]:
     if token:
         user = _request("/user", auth=True)
         add("auth", bool(user), f"authenticated as {user.get('username')}" if user
-            else "token rejected", "error")
+            else "token rejected", "ok" if user else "error")
     else:
         add("auth", True, "no token (public commands only)", "warn")
 
     api = _request("/tag/loader")
-    add("api", bool(api), "Modrinth API reachable" if api else "API unreachable", "error")
+    add("api", bool(api), "Modrinth API reachable" if api else "API unreachable",
+        "ok" if api else "error")
 
     cache_ok = True
     try:
@@ -1393,30 +1399,101 @@ def doctor(dest: Optional[str] = None) -> List[Dict[str, Any]]:
         add("cache", True, f"{CACHE.cache_dir} (writable)")
 
     java = shutil.which("java")
-    add("java", bool(java), java or "java not on PATH", "warn" if not java else "ok")
+    add("java", bool(java), java or "java not on PATH", "ok" if java else "warn")
 
     target = dest or cfg.get("dest")
     if target:
         ok = os.path.isdir(target) and os.access(target, os.W_OK)
         add("destination", ok, f"{target} ({'writable' if ok else 'missing/read-only'})",
-            "warn" if not ok else "ok")
+            "ok" if ok else "warn")
         if os.path.isdir(target):
             info = detect_instance(target)
-            add("instance", True, f"{info['kind']}"
-                f"{' (placeholder)' if info['placeholder'] else ''}",
-                "warn" if info["placeholder"] else "ok")
+            add("instance", True, info["kind"])
+
+            parts: List[str] = []
+            corrupt: List[str] = []
+            file_map: Dict[str, str] = {}
+            for root, _, files in os.walk(target):
+                for name in files:
+                    path = os.path.join(root, name)
+                    if name.endswith(".part"):
+                        parts.append(name)
+                    elif name.endswith((".jar", ".zip", ".mrpack")):
+                        if not zipfile.is_zipfile(path):
+                            corrupt.append(name)
+                        else:
+                            file_map[get_file_hash(path, "sha512")] = path
+
+            if parts:
+                add("part_files", False, f"{len(parts)} stale .part file(s)", "warn")
+            if corrupt:
+                add("archives", False, f"{len(corrupt)} corrupt archive(s): {', '.join(corrupt[:3])}", "error")
+            elif file_map:
+                add("archives", True, f"{len(file_map)} valid archive(s)")
+
+            if file_map and api:
+                versions = _request("/version_files", method="POST",
+                                    data={"hashes": list(file_map), "algorithm": "sha512"}) or {}
+                by_proj: Dict[str, List[str]] = {}
+                for digest, ver in versions.items():
+                    pid = ver.get("project_id")
+                    if pid:
+                        by_proj.setdefault(pid, []).append(os.path.basename(file_map[digest]))
+                dups = [f"{pid} ({', '.join(fs)})" for pid, fs in by_proj.items() if len(fs) > 1]
+                add("duplicates", not dups, f"{len(dups)} duplicate project(s): {dups[0]}" if dups else "none",
+                    "warn" if dups else "ok")
+
+                installed_ids = set(by_proj)
+                missing_deps = sorted({
+                    d["project_id"]
+                    for ver in versions.values()
+                    for d in ver.get("dependencies", [])
+                    if d.get("dependency_type") == "required" and d.get("project_id")
+                    and d["project_id"] not in installed_ids
+                })
+                add("dependencies", not missing_deps,
+                    f"{len(missing_deps)} missing required dep(s): {', '.join(missing_deps[:3])}"
+                    if missing_deps else "all required deps present",
+                    "warn" if missing_deps else "ok")
+
+                side = "server" if info["kind"] in ("server", "proxy") else (
+                    "client" if info["kind"] == "client" else None)
+                if side and installed_ids:
+                    projs = bulk_projects(list(installed_ids))
+                    wrong = [p.get("slug") or pid for pid, p in projs.items()
+                             if p.get(f"{side}_side") == "unsupported"]
+                    add("sides", not wrong,
+                        f"{len(wrong)} unsupported on {side}: {', '.join(wrong[:3])}"
+                        if wrong else f"all compatible with {side}",
+                        "warn" if wrong else "ok")
     else:
         add("destination", True, "not configured", "warn")
 
     jobs = int(cfg.get("jobs", JOBS) or JOBS)
-    add("jobs", 1 <= jobs <= 32, str(jobs), "warn")
-    add("pack", True, "pack.toml found" if os.path.exists("pack.toml") else "no pack.toml here")
+    add("jobs", 1 <= jobs <= 32, str(jobs), "ok" if 1 <= jobs <= 32 else "warn")
+
+    pack_path = (os.path.join(target, "pack.toml")
+                 if target and os.path.isfile(os.path.join(target, "pack.toml"))
+                 else ("pack.toml" if os.path.isfile("pack.toml") else None))
+    if pack_path:
+        with contextlib.redirect_stdout(io.StringIO()):
+            issues = PackManager(pack_path).validate(offline=True)
+        errs = [i for i in issues if i["level"] == "error"]
+        warns = [i for i in issues if i["level"] == "warn"]
+        if errs:
+            add("pack", False, f"{pack_path}: {len(errs)} error(s) ({errs[0]['message']})", "error")
+        elif warns:
+            add("pack", True, f"{pack_path}: {len(warns)} warning(s) ({warns[0]['message']})", "warn")
+        else:
+            add("pack", True, f"{pack_path} (valid)")
+    else:
+        add("pack", True, "no pack.toml found")
 
     if JSON_OUTPUT:
         emit_json(checks)
     else:
         for check in checks:
-            icon = "OK" if check["ok"] else check["level"].upper()
+            icon = check["level"].upper() if check["level"] != "ok" else "OK"
             print(f"[{icon:5}] {check['name']:12} {check['detail']}")
     return checks
 

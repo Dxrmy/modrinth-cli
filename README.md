@@ -132,8 +132,9 @@ modrinth cache status
 modrinth cache clear
 ```
 
-`doctor` also reports the statically detected instance kind and whether it looks
-like a placeholder.
+`doctor` checks CLI connectivity/config, `pack.toml` health, and the target
+instance (corrupt archives, stale `.part` files, duplicates, missing
+dependencies, and wrong-side mods).
 
 ### Static instance detection
 
