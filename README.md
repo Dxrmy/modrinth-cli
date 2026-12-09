@@ -1,144 +1,327 @@
 # Modrinth CLI
 
-A command-line interface for managing Minecraft mods, resource packs, shaders, and modpacks.
+A single-file, standard-library-only command-line manager for Minecraft mods,
+plugins, datapacks, resource packs, shaders, and modpacks.
 
-## Features
+- **Search & discovery** across Modrinth with facets, tags, filters, and random picks.
+- **Safe downloads** with parallel transfers, resumable partial files, SHA512/SHA1
+  verification, and a content-addressed disk cache.
+- **Declarative packs** with `pack.toml`, reproducible `pack.lock`, pins, sync,
+  pruning, outdated checks, and strict exports.
+- **`.mrpack` and `.pluginpack`** creation, unpacking, and importing from archives,
+  URLs, or an existing instance directory.
+- **Static instance detection** for client, server, and proxy directories without
+  touching the network.
+- **Authenticated write API** for descriptions, projects, versions, gallery images,
+  notifications, and follows.
+- **Automation friendly**: `--json` output and meaningful exit codes.
 
-- **Search & Discovery**: Query Modrinth for mods, modpacks, resource packs, and shaders with advanced filtering (game version, loader, categories, facets, and sorting).
-- **Direct & Bulk Download**: Download projects by slug, ID, or version ID with automatic dependency resolution (`-R`).
-- **Declarative Modpack Management (`pack.toml`)**:
-  - `pack init`: Initialize a declarative modpack manifest.
-  - `pack add / remove`: Manage declared mods from **Modrinth**, **CurseForge**, and **GitHub Releases**.
-  - `pack sync`: Synchronize your local mods folder with `pack.toml` in one command.
-  - `pack export`: Compile declared mods and `overrides/` folder into a standard `.mrpack` archive.
-- **Native `.mrpack` Unpacker**: Extract and download all indexed files from `.mrpack` archives directly to any directory.
-- **In-Place File Upgrades**:
-  - `upgrade <file.jar>`: Directly upgrade an individual `.jar` file in-place to its latest compatible version.
-  - `upgrade-all`: Scan an entire folder, detect outdated mods, and batch upgrade them with interactive confirmation.
-- **Global Disk Download Cache**: Content-addressed local disk cache with SHA512 hash validation to avoid redundant downloads across game instances.
-- **Deep Inspection & Changelogs**:
-  - `changelog`: View formatted markdown release notes directly in your terminal.
-  - `inspect`: Technical inspection of projects, versions, and user profiles.
-  - `--get-property`: Extract single metadata fields for shell pipelines.
-- **Smart Fallback & Fuzzy Resolver**: Built-in query cleaner, DuckDuckGo scraper fallback, and Surfraw integration for unindexed queries or messy filenames.
+## Requirements
 
-## Automation & Scripting Features
-
-Notes for scripting:
-- `--json` prints machine-readable JSON on `stdout`.
-- Exit code is `0` on success and `1` on failure.
-- Uses only standard Python libraries (`urllib`, `hashlib`, `json`, `zipfile`).
+- Python 3.9 or newer.
+- No runtime packages. On Python 3.11+ the built-in `tomllib` is used for TOML;
+  older interpreters use the bundled TOML subset parser.
 
 ## Installation
 
 ```bash
 git clone https://github.com/Dxrmy/modrinth-cli.git
 cd modrinth-cli
-python modrinth.py -h
+python3 modrinth.py --help
 ```
 
-## Setup & Configuration
-
-Configure default Minecraft versions, loaders, directories, and cache settings:
+Install as a command:
 
 ```bash
-python modrinth.py init
+python3 -m pip install .
+modrinth --help
 ```
 
-Alternatively, configure defaults via environment variables:
-`MODRINTH_VERSION`, `MODRINTH_LOADER`, `MODRINTH_DEST`.
+or run the latest `main` directly:
 
-## Usage Examples
-
-### 1. Searching & Inspecting Projects
 ```bash
-# Search for mods
-python modrinth.py search "sodium" -v 1.20.1 -l fabric
-
-# View detailed metadata or a single property
-python modrinth.py info sodium
-python modrinth.py info sodium -p client_side
-
-# View recent release changelogs
-python modrinth.py changelog sodium -c 3
-
-# Inspect a user profile or version
-python modrinth.py inspect user Dxrmy --json
-python modrinth.py inspect project AANobbMI --json
+./run.sh search sodium
 ```
 
-### 2. Downloading & Dependency Auto-Resolution
+## Configuration
+
 ```bash
-# Download a mod and automatically install its required dependencies
-python modrinth.py download iris -v 1.20.1 -l fabric -d ./mods -R
-
-# Bulk install from a text file list of slugs
-python modrinth.py install mods.txt -v 1.20.1 -l fabric -d ./mods -R
+python3 modrinth.py init
 ```
 
-### 3. In-Place File Upgrading
+Defaults can also come from the environment:
+
+| Variable | Purpose |
+|---|---|
+| `MODRINTH_VERSION` | Default Minecraft version |
+| `MODRINTH_LOADER` | Default loader |
+| `MODRINTH_DEST` | Default instance / mods directory |
+| `MODRINTH_TOKEN` | API token (takes precedence over the saved token) |
+| `MODRINTH_CLI_CONFIG` | Alternate config file path |
+| `MODRINTH_CLI_CACHE` | Alternate cache directory |
+| `MODRINTH_API_BASE` | Alternate Modrinth API base URL |
+| `CURSEFORGE_API_KEY` | CurseForge API key for `--source curseforge` |
+| `CURSEFORGE_API_BASE` | Alternate CurseForge API base URL |
+
+Global flags:
+
+- `--json` — machine-readable output on stdout.
+- `--no-cache` — bypass the disk cache for this invocation.
+- `--cache-dir DIR` — use a different cache directory.
+
+## Commands
+
+### Discover and inspect
+
 ```bash
-# Upgrade a specific jar file in-place
-python modrinth.py upgrade ./mods/sodium-fabric.jar -v 1.20.1 -l fabric
-
-# Scan and upgrade all mods in a directory
-python modrinth.py upgrade-all -d ~/.minecraft/mods -v 1.20.1 -l fabric -y
+modrinth search sodium -v 1.20.1 -l fabric --open-source
+modrinth search "server utilities" -t mod -l paper -s downloads
+modrinth tags loader
+modrinth random -t mod -l fabric
+modrinth info sodium
+modrinth info sodium -p client_side
+modrinth versions sodium -v 1.20.1 -l fabric --channel release
+modrinth changelog sodium -c 3
+modrinth inspect project sodium --json
+modrinth inspect version <version-id> --json
+modrinth inspect user Dxrmy --json
 ```
 
-### 4. Declarative Modpack Management (`pack.toml`)
+`versions` and downloads prefer stable `release` versions unless `--channel beta`
+or `--channel alpha` is passed explicitly.
+
+### Download and install
+
 ```bash
-# 1. Initialize a new pack
-python modrinth.py pack init "My Survival Pack" -v 1.20.1 -l fabric
+# One or more projects, with required dependencies
+modrinth download sodium iris -v 1.20.1 -l fabric -d ./mods -R
 
-# 2. Add mods from Modrinth, GitHub Releases, or CurseForge
-python modrinth.py pack add sodium
-python modrinth.py pack add iris
-python modrinth.py pack add FabricMC/fabric-loader --source github
+# Server plugins
+modrinth download luckperms -v 1.20.1 -l paper -d ./plugins --side server
 
-# 3. Synchronize mods with your local directory
-python modrinth.py pack sync -d ./mods -R
+# Bulk install from a slug list file
+modrinth install mods.txt -v 1.20.1 -l fabric -d ./mods -R -j 8
 
-# 4. Export to a distributable .mrpack archive
-python modrinth.py pack export -f mrpack -o MyPack.mrpack
+# Re-download a specific version
+modrinth download sodium --version-id <id> -d ./mods
+modrinth download sodium --version-number 0.5.11 -d ./mods
 ```
 
-#### Local mods & datapacks
-Set an entry's source to `local` to bundle a file from disk into the `.mrpack` instead of downloading it. Relative paths are resolved from the directory containing `pack.toml`.
+URLs and filenames are routed automatically:
 
-```toml
-datapacks_dir = "world/datapacks"   # optional, this is the default
+| Kind | Directory |
+|---|---|
+| Mod | `mods/` |
+| Plugin (Paper, Purpur, Spigot, Bukkit, Folia, Velocity, BungeeCord, Waterfall, Sponge, Leaf, Pufferfish) | `plugins/` |
+| Datapack | `datapacks/` |
+| Resource pack | `resourcepacks/` |
+| Shader | `shaderpacks/` |
 
-[mods]
-testmod = "path/to/mod.jar"
+### Manage an instance
 
-[datapacks]
-testpack = "path/to/pack.zip"       # must be a .zip
-
-[sources]
-testmod = "local"
-testpack = "local"
-```
-
-Local mods are written to `overrides/mods/`, and datapacks to `overrides/<datapacks_dir>/`. Entries declared in `pack.toml` take precedence over files of the same name in the `overrides/` folder. A missing local file, or a datapack that is not a `.zip`, is an error and the export fails. Only the `local` source is supported for datapacks (it is the default when no source is given).
-
-### 5. Modpack Unpacking (`.mrpack`)
 ```bash
-python modrinth.py unpack MyPack.mrpack -d ~/.minecraft
+modrinth scan -d ~/.minecraft/mods
+modrinth list -d ~/.minecraft/mods
+modrinth why sodium -d ~/.minecraft/mods
+modrinth remove sodium -d ~/.minecraft/mods --yes
+modrinth upgrade ./mods/sodium.jar -v 1.20.1 -l fabric
+modrinth upgrade-all -d ./mods -v 1.20.1 -l fabric -y
+modrinth deps sodium -v 1.20.1 -l fabric --depth 2
+modrinth doctor -d ~/.minecraft
+modrinth cache status
+modrinth cache clear
 ```
 
-### 6. Local Download Cache Management
+`doctor` also reports the statically detected instance kind and whether it looks
+like a placeholder.
+
+### Static instance detection
+
+Detection only inspects files; it never calls the API.
+
 ```bash
-# Check cache size and status
-python modrinth.py cache status
-
-# Clear local download cache
-python modrinth.py cache clear
+modrinth instance detect -d ./server
+modrinth instance init -d ./server --kind server --loader paper
+modrinth instance init -d ./client --kind client --loader fabric --ready
+modrinth instance init -d ./proxy --kind proxy --loader velocity
 ```
 
-## Tips
-- Use `-R / --auto-resolve` whenever downloading mods to ensure all upstream dependencies are satisfied.
-- Use `pack.toml` in your modpack repositories to version control your mods in Git without committing `.jar` binaries.
+Detection uses marker files, directory layout, and heuristic scoring:
+
+- **Client**: `options.txt`, `versions/`, `libraries/`, `saves/`, `mods/`.
+- **Server**: `server.properties`, `eula.txt`, `server.jar`, `world/`, `plugins/`.
+- **Proxy**: `velocity.toml`, `forwarding.secret`, `waterfall.yml`, `bungeecord/`.
+
+`instance init` writes a `.modrinth-cli-instance.json` marker recording the kind,
+loader, name, and whether the instance is a placeholder. Existing markers are
+respected unless `--force` is passed. A placeholder has the skeleton files but
+no real server jar, world, or installed content; a ready instance has evidence
+of actual use.
+
+### Declarative packs (`pack.toml` + `pack.lock`)
+
+```bash
+# Create a modpack or a server-oriented pluginpack
+modrinth pack init "My Pack" -v 1.20.1 -l fabric
+modrinth pack init "My Server" -v 1.20.1 -l paper --type pluginpack
+
+# Add projects from several sources
+modrinth pack add sodium
+modrinth pack add iris --pin
+modrinth pack add owner/repo --source github --version v1.2.3
+modrinth pack add jei --source curseforge
+modrinth pack add localmod --source local --version ./jars/localmod.jar
+modrinth pack add tweaks --datapack --version ./zips/tweaks.zip
+
+# Resolve, install, and prune
+modrinth pack lock
+modrinth pack sync -d ./instance -R -j 8
+modrinth pack outdated
+modrinth pack update --unpin
+modrinth pack list
+modrinth pack validate
+modrinth pack credits --format md
+modrinth pack licenses
+modrinth pack audit --strict
+```
+
+Version specs accepted by `pack add` include `latest`, `id:<version-id>`,
+`version:<version-number>`, or a bare version number. `--pin` resolves the
+current best version immediately and stores `id:<version-id>` so builds remain
+reproducible.
+
+`pack.lock` records resolved versions, filenames, paths, hashes, environment
+metadata, and a manifest fingerprint. `sync` rebuilds the lock, downloads files,
+copies local files, removes stale files (disable with `--no-prune`), and clears
+stale `.part` files.
+
+`pack export` writes a standard `.mrpack` by default. It is strict about hashes:
+entries without SHA1 and SHA512 hashes require `--allow-unhashed`.
+
+### `.pluginpack`
+
+`.pluginpack` is a server-oriented sibling of `.mrpack` that uses the same zip
+structure and file schema:
+
+```text
+pluginpack.index.json
+overrides/            # shared files
+server-overrides/     # server-only files
+plugins/...           # indexed plugin jars
+```
+
+The index adds `"environment": "server"` and marks every file as
+`{"client": "unsupported", "server": "required"}`. Unlike `.mrpack`, it can
+describe Paper, Purpur, Velocity, and other server platforms directly in
+`dependencies`. Client overrides are never included.
+
+```bash
+modrinth pack export -f pluginpack -o MyServer.pluginpack
+modrinth unpack MyServer.pluginpack -d ./server
+```
+
+### Import
+
+```bash
+modrinth pack import pack.mrpack
+modrinth pack import server.pluginpack --force
+modrinth pack import https://example.com/pack.mrpack
+modrinth pack import ~/.minecraft --name "Imported Client"
+```
+
+Imports resolve files back to Modrinth versions by SHA512 (falling back to
+SHA1), write `pack.toml` with pinned version IDs, extract overrides, and generate
+`pack.lock`. Server-side imports ignore `client-overrides/`. Archive paths are
+validated against absolute paths and `..` traversal.
+
+```bash
+modrinth unpack pack.mrpack -d ./instance --side server
+modrinth unpack pack.mrpack -d ./instance --side client
+```
+
+When `--side` is omitted, `unpack` detects the destination instance kind. It
+skips files marked unsupported for that side and extracts the matching override
+directories.
+
+### Authenticated write API
+
+Create a token in Modrinth account settings, then:
+
+```bash
+modrinth auth login                 # hidden prompt
+modrinth auth login --token TOKEN
+modrinth auth status
+modrinth auth whoami
+modrinth auth logout
+```
+
+Tokens are saved to the config file with mode `0600`. `MODRINTH_TOKEN` overrides
+the saved token. A token is validated against `/user` before it is saved; a
+rejected token is never stored.
+
+Project and version management:
+
+```bash
+# Sync a README/body into a project description
+modrinth sync-description my-project README.md
+modrinth sync-description my-project README.md --dry-run
+
+# Create or update project metadata
+modrinth project create --name "My Project" --slug my-project \
+  --summary "Short summary" --body-file README.md --icon icon.png \
+  --type mod --license mit --client-side required --server-side optional
+modrinth project update my-project --title "New Title" --status approved \
+  --body-file README.md --icon icon.png --category optimization
+
+# Upload a version and its files
+modrinth version upload my-project build/my-project.jar \
+  --name "1.2.0" --version-number 1.2.0 \
+  --changelog-file CHANGELOG.md \
+  --game-version 1.20.1 --loader fabric --version-type release
+modrinth version upload my-project build.jar --name test --version-number 0.0.0 \
+  --game-version 1.20.1 --loader fabric --dry-run
+
+# Gallery
+modrinth gallery list my-project
+modrinth gallery add my-project screenshot.png --title "Gameplay" --featured
+modrinth gallery remove my-project <image-id>
+
+# Notifications and follows
+modrinth notifications
+modrinth notifications --mark-read
+modrinth follow project sodium
+modrinth follow user Dxrmy --undo
+```
+
+`version upload` accepts repeated `--game-version` and `--loader` flags and an
+optional `--dependency project_id:version_id[:required|optional|incompatible]`.
+Use `--dry-run` to print the payload without creating a version.
+
+## JSON and exit codes
+
+Every read command and most write commands support `--json`:
+
+```bash
+modrinth --json search sodium -n 3
+modrinth --json pack list
+modrinth --json instance detect -d ./server
+```
+
+Exit status is `0` on success and `1` on failure, so commands compose cleanly in
+scripts and CI. Network failures, missing files, invalid manifests, strict export
+errors, failed audits, and rejected tokens all produce a non-zero exit.
+
+## Development
+
+```bash
+python3 -m pip install -r requirements-dev.txt
+python3 -m pytest -q
+```
+
+The suite covers every command, HTTP retries and auth headers, caching,
+downloads, pack locking and export, imports, instance detection, credits, and
+the write API. CI runs it on Python 3.9 through 3.13.
 
 ## License
 
-MIT License. See [LICENSE](LICENSE) for details.
+MIT. See [LICENSE](LICENSE).

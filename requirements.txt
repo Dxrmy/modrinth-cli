@@ -1,10 +1,2 @@
-certifi==2026.6.17
-charset-normalizer==3.4.9
-idna==3.18
-markdown-it-py==4.2.0
-mdurl==0.1.2
-Pygments==2.20.0
-requests==2.34.2
-requests-toolbelt==1.0.0
-rich==15.0.0
-urllib3==2.7.0
+# modrinth-cli has no runtime dependencies beyond the Python standard library.
+# Optional TOML parsing uses the built-in tomllib on Python 3.11+.
